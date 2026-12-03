@@ -11,18 +11,19 @@ jobs:
   require-main-ci:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
-    timeout-minutes: 3
+    timeout-minutes: 12
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - name: Require successful push CI for this exact main commit
         env:
           GH_TOKEN: ${{ github.token }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          count=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs" \
-            -f head_sha="$GITHUB_SHA" -f branch=main -f event=push -f status=success \
-            --jq '.workflow_runs | length')
-          test "$count" -gt 0
+        run: >-
+          python3 scripts/require-main-ci.py
+          --target "$GITHUB_REPOSITORY:$GITHUB_SHA"
+          --timeout-seconds 600
+          --poll-interval-seconds 15
   deploy:
     needs: require-main-ci
     runs-on: ubuntu-24.04

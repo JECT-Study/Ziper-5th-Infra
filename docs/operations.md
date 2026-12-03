@@ -56,7 +56,7 @@ deploy job은 packages:read의 별도 job 토큰, 작은 metadata JSON과 고정
 
 `Verify Cloudflare access manually`는 main CI 성공 후 토큰 유효성·대상 계정·Worker 목록·zone·route의 읽기 접근만 확인한다. JSON 증거에는 결과와 HTTP 상태만 저장하고 API 응답 본문·토큰은 기록하지 않는다. 이 검사는 쓰기 권한이나 실제 배포 성공을 증명하지 않으며 Cloudflare 리소스를 생성·변경하지 않는다. 토큰은 Repository Secret 또는 production 환경 Secret으로 등록할 수 있다. 검증 구현은 `scripts/verify-cloudflare-access.py`다.
 
-`main`에 머지한 뒤 **CI** workflow의 해당 SHA push 실행이 성공했는지 확인하고 **Deploy edge manually**를 main에서 수동 실행한다. feature 브랜치의 dispatch는 배포 job을 실행하지 않는다. CI 성공 여부는 현재 HEAD와 동일한 SHA로 확인한다. 성공한 PR CI만으로는 배포되지 않는다.
+`main`에 머지한 뒤 **CI** workflow의 해당 SHA push 실행이 성공했는지 확인하고 **Deploy edge manually**를 main에서 수동 실행한다. feature 브랜치의 dispatch는 배포 job을 실행하지 않는다. CI 성공 여부는 `scripts/require-main-ci.py`로 현재 HEAD와 동일한 SHA의 `main` push CI를 확인하며, 해당 실행이 진행 중이면 최대 10분까지 대기하고 실패·누락 시 원인과 실행 링크를 로그·Step Summary에 남기고 중단한다. 성공한 PR CI만으로는 배포되지 않는다.
 
 워크플로는 검사 → 비밀을 제외한 route 설정과 임시 secret 파일 준비 → 보호된 홈 `/readyz` 확인 → (외부 커스텀 도메인 설정 시 `*.<zone>/*`·`<zone>/*` `None` bypass route 보장) → Worker·SQLite DO 업로드 → 공개 `/readyz` 3회 확인 순서다. `prepare-deploy.ts`는 현재 JSON 형태의 `wrangler.jsonc`를 읽어 `.wrangler/deployment/wrangler.json`을 생성한다. 생성 파일의 실제 account·host·route는 배포 실행의 설정을 따른다. 새 애플리케이션·Tunnel·Access·DNS·Cloud Run·청구 계정은 생성하지 않는다. ([ADR 0017](adr/0017-custom-hostname-edge-routing.md))
 
@@ -94,7 +94,7 @@ Server 저장소 production 환경은 main만 허용하도록 생성·조회 확
 
 Infra main의 force push·삭제는 bypass 대상이 없는 별도 ruleset `26637239`로도 차단한다. PR 리뷰 bypass와 이력 보호를 분리하며 원본은 `config/github-main-history.json`에 둔다. 관리자가 ruleset 설정 자체를 바꾸는 권한까지 제한한 것은 아니다.
 
-`deploy-home.yml`은 Server main에서만 재사용하도록 제한하며 source와 Infra SHA의 성공한 main CI를 요구한다. 검사한 JAR와 Sentry source bundle로 만든 이미지는 GHCR에 발행하고 metadata만 SSH로 전달한다. 수신기는 고정 repository의 digest와 JAR를 검증하며 관리자 설치 compose/deploy만 실행한다. runtime 배포와 Cloud Run 동일 이미지 검증은 실행별 증거를 따른다.
+`deploy-home.yml`은 Server main에서만 재사용하도록 제한하며 `scripts/require-main-ci.py`로 source와 Infra SHA의 성공한 main push CI를 요구한다(진행 중인 CI는 최대 10분까지 대기하고, 실패·누락·시간 초과는 원인과 실행 링크를 Step Summary에 기록한다). 실패 알림(`notify-discord.ts`)은 `DEPLOY_FAILED_STAGE`(`publish`·`deploy`·`backup`)를 함께 기록해 홈서버 미반영 사전 실패와 런타임 배포 실패를 구분한다. 검사한 JAR와 Sentry source bundle로 만든 이미지는 GHCR에 발행하고 metadata만 SSH로 전달한다. 수신기는 고정 repository의 digest와 JAR를 검증하며 관리자 설치 compose/deploy만 실행한다. runtime 배포와 Cloud Run 동일 이미지 검증은 실행별 증거를 따른다.
 
 Windows의 집어 전용 키 강제 명령은 `C:\Windows\System32\wsl.exe -d Ubuntu --exec python3 /opt/ziper/ci/receive.py $env:SSH_ORIGINAL_COMMAND`다. 기존 Windows 기본 PowerShell이 원래 명령을 데이터 인수로 전달하며 새 수신기는 check 또는 deploy-registry와 40자리 SHA만 허용한다. 다른 키나 공유 sshd의 기본 셸은 변경하지 않는다. 기존 deploy archive 명령은 거부한다. Source caller를 먼저 새 pin으로 반영하고 신뢰 수신기·정책을 함께 설치한 다음 실제 실행한다.
 
