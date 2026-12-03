@@ -100,3 +100,47 @@ for (const fixture of cases) {
     }
   });
 }
+
+for (const stageCase of [
+  { stage: "publish", expectedText: "배포 사전 검증/릴리스 준비 실패(publish)" },
+  { stage: "deploy", expectedText: "홈서버 배포 실패(deploy)" },
+  { stage: "backup", expectedText: "Cloud Run 백업 배포 실패(backup)" },
+  { stage: "", expectedText: "배포 실패: 실행 기록에서 반영·복원 상태를 확인하세요." }
+]) {
+  await test(`Discord failure stage (${stageCase.stage || "generic"}): includes stage context in message and receipt`, () => {
+    const directory = mkdtempSync(join(tmpdir(), "ziper-discord-stage-"));
+    try {
+      const loader = join(directory, "fetch.mjs");
+      writeFileSync(loader, `
+        import assert from "node:assert/strict";
+        let postedContent = "";
+        globalThis.fetch = async (url, init) => {
+          if (init.method === "POST") {
+            const body = JSON.parse(init.body);
+            postedContent = body.content;
+            assert.ok(postedContent.includes(process.env.EXPECTED_TEXT), postedContent);
+            return Response.json({ id: "555666777", channel_id: "1566809692779323402", content: postedContent });
+          }
+          return Response.json({ id: "555666777", channel_id: "1566809692779323402", content: postedContent });
+        };
+      `);
+      const result = spawnSync(process.execPath, ["--import", loader, resolve("scripts/notify-discord.ts")], {
+        cwd: directory, encoding: "utf8", timeout: 5000,
+        env: { ...process.env, DISCORD_DEPLOY_WEBHOOK_URL: "https://discord.com/api/webhooks/123456/fixture-private-token",
+          DEPLOY_RESULT: "failure", DEPLOY_SCOPE: "paired", DEPLOY_FAILED_STAGE: stageCase.stage,
+          EXPECTED_TEXT: stageCase.expectedText,
+          SOURCE_SHA: "a".repeat(40), GITHUB_SERVER_URL: "https://github.com",
+          GITHUB_REPOSITORY: "JECT-Study/Ziper-5th-Server", GITHUB_RUN_ID: "123456", GITHUB_RUN_ATTEMPT: "1" }
+      });
+      assert.equal(result.status, 0, result.stderr);
+      const raw = readFileSync(join(directory, "dist/discord-deploy-receipt.json"), "utf8");
+      const receipt = z.object({
+        DEPLOY_RESULT: z.literal("failure"),
+        DEPLOY_FAILED_STAGE: z.enum(["publish", "deploy", "backup"]).optional()
+      }).parse(JSON.parse(raw));
+      assert.equal(receipt.DEPLOY_FAILED_STAGE, stageCase.stage === "" ? undefined : stageCase.stage);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+}

@@ -4,6 +4,7 @@ const schema = z.object({
   DISCORD_DEPLOY_WEBHOOK_URL: z.url(),
   DEPLOY_RESULT: z.enum(["success", "failure", "deferred"]),
   DEPLOY_SCOPE: z.enum(["home", "paired"]).default("home"),
+  DEPLOY_FAILED_STAGE: z.enum(["", "publish", "deploy", "backup"]).default(""),
   SOURCE_SHA: z.string().regex(/^[a-f0-9]{40}$/),
   GITHUB_SERVER_URL: z.literal("https://github.com"),
   GITHUB_REPOSITORY: z.literal("JECT-Study/Ziper-5th-Server"),
@@ -21,7 +22,7 @@ type Delivery =
   | { state: "rejected"; httpStatus: number }
   | { state: "posted"; messageId: string }
   | { state: "confirmed"; messageId: string; channelId: string; readAttempts: number };
-type Context = Pick<z.infer<typeof schema>, "DEPLOY_RESULT" | "DEPLOY_SCOPE" | "SOURCE_SHA" | "GITHUB_RUN_ID" | "GITHUB_RUN_ATTEMPT">;
+type Context = Pick<z.infer<typeof schema>, "DEPLOY_RESULT" | "DEPLOY_SCOPE" | "SOURCE_SHA" | "GITHUB_RUN_ID" | "GITHUB_RUN_ATTEMPT"> & { DEPLOY_FAILED_STAGE?: "publish" | "deploy" | "backup" };
 let context: Context | undefined;
 let delivery: Delivery = { state: "not_sent" };
 let phase = "configuration";
@@ -39,11 +40,20 @@ try {
   const env = schema.parse(process.env);
   const url = new URL(env.DISCORD_DEPLOY_WEBHOOK_URL);
   if (url.protocol !== "https:" || url.hostname !== "discord.com" || !/^\/api\/webhooks\/\d+\/[^/]+$/.test(url.pathname) || url.username || url.password || url.hash || url.search) throw new Error("Invalid webhook");
+  const failedStage = env.DEPLOY_RESULT === "failure" && env.DEPLOY_FAILED_STAGE !== "" ? env.DEPLOY_FAILED_STAGE : undefined;
   context = { DEPLOY_RESULT: env.DEPLOY_RESULT, DEPLOY_SCOPE: env.DEPLOY_SCOPE,
+    ...(failedStage ? { DEPLOY_FAILED_STAGE: failedStage } : {}),
     SOURCE_SHA: env.SOURCE_SHA, GITHUB_RUN_ID: env.GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT: env.GITHUB_RUN_ATTEMPT };
+  const failureDescription = failedStage === "publish"
+    ? "배포 사전 검증/릴리스 준비 실패(publish): 홈서버·Cloud Run 변경은 적용되지 않았습니다. 실행 기록에서 main CI·아티팩트·GHCR 발행을 확인하세요."
+    : failedStage === "deploy"
+      ? "홈서버 배포 실패(deploy): 실행 기록에서 홈서버 반영·복원 상태를 확인하세요."
+      : failedStage === "backup"
+        ? "Cloud Run 백업 배포 실패(backup): 홈서버는 반영됐을 수 있습니다. 실행 기록에서 백업 상태를 확인하세요."
+        : "배포 실패: 실행 기록에서 반영·복원 상태를 확인하세요.";
   const description = env.DEPLOY_RESULT === "deferred"
     ? "예약 종료 구간(03–06시 KST) 및 종료 전 30분 안전 여유에는 홈·Cloud Run 배포를 보류합니다. 홈 준비 후 수동 재실행하세요."
-    : env.DEPLOY_RESULT === "success" ? (env.DEPLOY_SCOPE === "paired" ? "홈·Cloud Run 동일 이미지 배포와 readiness 확인 완료" : "홈서버 앱 배포와 공개 readiness 확인 완료 (Cloud Run 전환 검증은 별도)") : "배포 실패: 실행 기록에서 반영·복원 상태를 확인하세요.";
+    : env.DEPLOY_RESULT === "success" ? (env.DEPLOY_SCOPE === "paired" ? "홈·Cloud Run 동일 이미지 배포와 readiness 확인 완료" : "홈서버 앱 배포와 공개 readiness 확인 완료 (Cloud Run 전환 검증은 별도)") : failureDescription;
   const content = `[집어 배포 ${env.DEPLOY_RESULT}] ${description}\ncommit: ${env.SOURCE_SHA}\nattempt: ${env.GITHUB_RUN_ATTEMPT}\n${env.GITHUB_SERVER_URL}/${env.GITHUB_REPOSITORY}/actions/runs/${env.GITHUB_RUN_ID}/attempts/${env.GITHUB_RUN_ATTEMPT}`;
   url.searchParams.set("wait", "true");
   phase = "post";
