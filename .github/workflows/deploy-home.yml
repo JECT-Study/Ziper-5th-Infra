@@ -286,7 +286,12 @@ jobs:
           id_token_include_email: true
       - name: Verify private backup livez and readyz
         if: steps.runtime.outputs.deferred == 'false'
-        run: python3 scripts/verify-cloud-run.py --url "$BACKUP_URL" --source "$GITHUB_SHA"
+        run: >-
+          timeout --signal=KILL 255s python3 scripts/verify-cloud-run.py
+          --url "$BACKUP_URL" --source "$GITHUB_SHA"
+          --checks 3 --interval 10 --timeout 60
+          --startup-timeout 240 --retry-interval 5
+          --output dist/cloud-run-health.json
         env:
           BACKUP_URL: ${{ steps.runtime.outputs.url }}
           CLOUD_RUN_ID_TOKEN: ${{ steps.identity.outputs.id_token }}
