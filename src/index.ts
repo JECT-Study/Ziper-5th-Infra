@@ -1,7 +1,36 @@
 import { getConfig, homeHeaders } from "./config";
 import { POLICY } from "./policy";
+import { scheduledBackup } from "./schedule";
 import { getHomeCircuit } from "./circuit";
+import type { Decision } from "./circuit";
 export { HomeCircuit } from "./circuit";
+
+type HomeDecisionCache = { homeOrigin: string; expiresAt: number };
+let homeDecisionCache: HomeDecisionCache | null = null;
+
+export function resetHomeDecisionCache(): void {
+  homeDecisionCache = null;
+}
+
+async function resolveDecision(
+  env: Env,
+  homeOrigin: string
+): Promise<{ decision: Decision; doDurationMs: number; cacheHit: boolean }> {
+  const now = Date.now();
+  const scheduled = env.SCHEDULE_ENABLED === "true" && scheduledBackup(now);
+  if (!scheduled && homeDecisionCache && homeDecisionCache.homeOrigin === homeOrigin && now < homeDecisionCache.expiresAt) {
+    return { decision: { target: "home" }, doDurationMs: 0, cacheHit: true };
+  }
+  const doStartedAt = Date.now();
+  const decision = await getHomeCircuit(env).decide();
+  const doDurationMs = Math.max(0, Date.now() - doStartedAt);
+  if (decision.target === "home" && !scheduled) {
+    homeDecisionCache = { homeOrigin, expiresAt: doStartedAt + POLICY.homeDecisionCacheTtlMs };
+  } else {
+    homeDecisionCache = null;
+  }
+  return { decision, doDurationMs, cacheHit: false };
+}
 
 function unavailable(): Response {
   return Response.json({ status: "unavailable" }, {
@@ -32,9 +61,7 @@ export default {
         if (!actual || !expected || !crypto.subtle.timingSafeEqual(actual, expected)) return new Response(null, { status: 404 });
         return Response.json(await getHomeCircuit(env).snapshot(), { headers: { "Cache-Control": "no-store" } });
       }
-      const doStartedAt = Date.now();
-      const decision = await getHomeCircuit(env).decide();
-      const doDurationMs = Math.max(0, Date.now() - doStartedAt);
+      const { decision, doDurationMs, cacheHit } = await resolveDecision(env, config.homeOrigin);
       if (decision.target === "unavailable") return unavailable();
       const origin = decision.target === "home" ? config.homeOrigin : config.backupOrigin;
       if (!origin) return unavailable();
@@ -57,7 +84,7 @@ export default {
       const originDurationMs = Math.max(0, Date.now() - originStartedAt);
       const result = new Response(response.body, response);
       result.headers.set("Cache-Control", "no-store");
-      result.headers.append("Server-Timing", `do;dur=${doDurationMs}, origin;dur=${originDurationMs}`);
+      result.headers.append("Server-Timing", `do;dur=${doDurationMs}, origin;dur=${originDurationMs}, do-cache;desc=${cacheHit ? "hit" : "miss"}`);
       for (const name of ["CF-Access-Client-Id", "CF-Access-Client-Secret", "CF-Access-Jwt-Assertion", "X-Serverless-Authorization"]) result.headers.delete(name);
       // Access issues a CF_Authorization session for the protected origin; relaying it would let any
       // public caller reuse the Worker's service-token session against that origin.
@@ -66,6 +93,7 @@ export default {
       for (const cookie of cookies) if (!isAccessCookie(cookie)) result.headers.append("Set-Cookie", cookie);
       return result;
     } catch {
+      homeDecisionCache = null;
       console.error(JSON.stringify({ event: "edge_request_unavailable" }));
       return unavailable();
     }
