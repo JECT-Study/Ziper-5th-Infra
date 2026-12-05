@@ -60,7 +60,7 @@ deploy job은 packages:read의 별도 job 토큰, 작은 metadata JSON과 고정
 
 워크플로는 검사 → 비밀을 제외한 route 설정과 임시 secret 파일 준비 → 보호된 홈 `/readyz` 확인 → (외부 커스텀 도메인 설정 시 `*.<zone>/*`·`<zone>/*` `None` bypass route 보장) → Worker·SQLite DO 업로드 → 공개 `/readyz` 3회 확인 순서다. `prepare-deploy.ts`는 현재 JSON 형태의 `wrangler.jsonc`를 읽어 `.wrangler/deployment/wrangler.json`을 생성한다. 생성 파일의 실제 account·host·route는 배포 실행의 설정을 따른다. 새 애플리케이션·Tunnel·Access·DNS·Cloud Run·청구 계정은 생성하지 않는다. ([ADR 0017](adr/0017-custom-hostname-edge-routing.md))
 
-공개 검사 성공은 정상 경로의 readiness만 확인한다. DO alarm의 장기 실행, OPEN/HALF_OPEN, Cloud Run, 실제 10분 목표, Sentry uptime은 이 단계로 검증되지 않는다. 첫 공개 요청은 DO와 다음 분 alarm을 초기화한다. 이후 사용자 트래픽이 없어도 alarm이 검사를 이어간다.
+공개 검사 성공은 정상 경로의 readiness만 확인한다. DO alarm의 장기 실행, OPEN/HALF_OPEN, Cloud Run, 실제 10분 목표, Sentry uptime은 이 단계로 검증되지 않는다. 첫 공개 요청은 동북아 위치 힌트(`locationHint: "apac-ne"`)로 `ziper-home-v2` DO와 다음 분 alarm을 초기화한다([ADR 0019](adr/0019-home-circuit-do-v2-apac-ne.md)). 이후 사용자 트래픽이 없어도 alarm이 검사를 이어가며, 기존 `ziper-home-v1`은 배포 후 마지막 예약 alarm에서 홈 프로브 없이 알람·스토리지를 정리하고(`circuit_retired`) 은퇴한다.
 
 업로드 결과가 불명확하면 재실행하기 전에 Cloudflare 배포·route·DO 마이그레이션 상태를 조회한다. 배포 후 공개 검사가 실패해도 자동으로 route를 제거하거나 namespace를 삭제하지 않는다. 기존 DO는 OPEN 상태를 보존하므로 새 코드 업로드만으로 즉시 홈 라우팅이 재개되지 않을 수 있다. 관측 결과와 쿨다운·HALF_OPEN 상태를 먼저 확인한다.
 

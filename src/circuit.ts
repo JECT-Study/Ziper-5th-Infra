@@ -5,11 +5,24 @@ import type { CircuitState } from "./policy";
 import { getConfig, homeHeaders } from "./config";
 import { mintCloudRunToken } from "./cloud-run";
 
+export const HOME_CIRCUIT_NAME = "ziper-home-v2";
+export const HOME_CIRCUIT_LOCATION_HINT = "apac-ne" as const satisfies DurableObjectLocationHint;
+export const RETIRED_HOME_CIRCUIT_NAMES = ["ziper-home-v1"] as const;
+
+export function getHomeCircuit(env: Pick<Env, "HOME_CIRCUIT">): DurableObjectStub<HomeCircuit> {
+  return env.HOME_CIRCUIT.getByName(HOME_CIRCUIT_NAME, { locationHint: HOME_CIRCUIT_LOCATION_HINT });
+}
+
+function isRetiredCircuitId(ctx: DurableObjectState, env: Pick<Env, "HOME_CIRCUIT">): boolean {
+  return RETIRED_HOME_CIRCUIT_NAMES.some((name) => ctx.id.equals(env.HOME_CIRCUIT.idFromName(name)));
+}
+
 type Decision = { target: "home" } | { target: "backup"; token: string } | { target: "unavailable" };
 
 export class HomeCircuit extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
+    if (isRetiredCircuitId(ctx, env)) return;
     void ctx.blockConcurrencyWhile(async () => {
       ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS circuit (id INTEGER PRIMARY KEY CHECK (id=1), state TEXT NOT NULL)");
       ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS identity_token (id INTEGER PRIMARY KEY CHECK (id=1), audience TEXT NOT NULL, token TEXT NOT NULL, expires_at INTEGER NOT NULL)");
@@ -35,6 +48,7 @@ export class HomeCircuit extends DurableObject<Env> {
   }
 
   async decide(): Promise<Decision> {
+    if (isRetiredCircuitId(this.ctx, this.env)) return { target: "unavailable" };
     const mode = this.ctx.storage.transactionSync(() => {
       const previous = this.load();
       const next = checkFreshness(previous, Date.now());
@@ -79,6 +93,12 @@ export class HomeCircuit extends DurableObject<Env> {
   }
 
   async alarm(): Promise<void> {
+    if (isRetiredCircuitId(this.ctx, this.env)) {
+      await this.ctx.storage.deleteAlarm();
+      await this.ctx.storage.deleteAll();
+      console.info(JSON.stringify({ event: "circuit_retired" }));
+      return;
+    }
     const now = Date.now();
     // Schedule first so origin failure or a crash cannot permanently stop the loop.
     await this.ctx.storage.setAlarm((Math.floor(now / POLICY.intervalMs) + 1) * POLICY.intervalMs);
