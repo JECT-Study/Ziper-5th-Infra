@@ -66,7 +66,7 @@ deploy job은 packages:read의 별도 job 토큰, 작은 metadata JSON과 고정
 
 ## 장애 대응과 검증 순서
 
-로그의 `circuit_transition`에는 이전·다음 상태와 세대 번호만 남긴다. 요청·헤더·본문·토큰·원본 예외는 기록하지 않는다. 라우터 오류는 `edge_request_unavailable`로 기록한다. 10% 로그 샘플링이므로 로그가 없다는 사실로 상태 전이가 없었다고 판단하지 않는다. Cloudflare DO 조회와 실제 응답을 함께 확인한다. 운영 원인 진단을 위한 세부 오류 분류·알림은 후속 과제다. Worker 프록시 응답에는 `Server-Timing: do;dur=<ms>, origin;dur=<ms>` 헤더를 덧붙여(기존 upstream `Server-Timing` 보존) DO 라우팅 결정과 origin(Tunnel/Cloud Run) 소요 시간을 분리 관측하며, 비밀·origin 호스트명은 기록하지 않는다.
+로그의 `circuit_transition`에는 이전·다음 상태와 세대 번호만 남긴다. 요청·헤더·본문·토큰·원본 예외는 기록하지 않는다. 라우터 오류는 `edge_request_unavailable`로 기록한다. 10% 로그 샘플링이므로 로그가 없다는 사실로 상태 전이가 없었다고 판단하지 않는다. Cloudflare DO 조회와 실제 응답을 함께 확인한다. 운영 원인 진단을 위한 세부 오류 분류·알림은 후속 과제다. Worker 프록시 응답에는 `Server-Timing: do;dur=<ms>, origin;dur=<ms>, do-cache;desc=<hit|miss>` 헤더를 덧붙여(기존 upstream `Server-Timing` 보존) DO 라우팅 결정·5초 단기 `CLOSED` 캐시 적중 여부([ADR 0020](adr/0020-worker-closed-decision-short-cache.md))·origin(Tunnel/Cloud Run) 소요 시간을 분리 관측하며, 비밀·origin 호스트명은 기록하지 않는다.
 
 배포 후 먼저 정상 요청·직접 origin 차단·인증 헤더 경계를 검증한다. 다음에 홈 장애를 주입하고 timestamp를 기록한다. 10개 정상 표본이 있는 상태에서 6번째 실패가 OPEN을 만드는지, OPEN 중 홈으로 새 사용자 요청이 전달되지 않는지 확인한다. 백업이 활성화되어 있다면 최초 백업 성공까지 600초 이내인지 측정한다. 쓰기 요청은 테스트 전용 데이터를 사용하고 DB 결과를 조회해 중복 여부를 확인한다.
 

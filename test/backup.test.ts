@@ -1,6 +1,7 @@
 import { env, exports } from "cloudflare:workers";
 import { reset, runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { resetHomeDecisionCache } from "../src/index";
 import { getHomeCircuit } from "../src/circuit";
 import { initialState } from "../src/policy";
 import { z } from "zod";
@@ -11,7 +12,7 @@ beforeEach(() => {
   outbound.mockReset().mockImplementation(() => { throw new Error("Unexpected outbound request"); });
   vi.stubGlobal("fetch", outbound);
 });
-afterEach(async () => { vi.unstubAllGlobals(); await reset(); });
+afterEach(async () => { vi.unstubAllGlobals(); vi.restoreAllMocks(); resetHomeDecisionCache(); await reset(); });
 
 async function open(): Promise<void> {
   await runInDurableObject(circuit(), async (_instance, ctx) => {

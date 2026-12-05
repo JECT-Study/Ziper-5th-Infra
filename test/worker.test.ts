@@ -1,6 +1,7 @@
 import { env, exports } from "cloudflare:workers";
 import { abortAllDurableObjects, reset, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { resetHomeDecisionCache } from "../src/index";
 import { getHomeCircuit, HOME_CIRCUIT_LOCATION_HINT, HOME_CIRCUIT_NAME } from "../src/circuit";
 import type { HomeCircuit } from "../src/circuit";
 import { initialState, POLICY, stateSchema } from "../src/policy";
@@ -11,7 +12,7 @@ beforeEach(() => {
   outbound.mockReset().mockImplementation(() => { throw new Error("Unexpected outbound request"); });
   vi.stubGlobal("fetch", outbound);
 });
-afterEach(async () => { vi.unstubAllGlobals(); await reset(); });
+afterEach(async () => { vi.unstubAllGlobals(); vi.restoreAllMocks(); resetHomeDecisionCache(); await reset(); });
 
 const circuit = () => getHomeCircuit(env);
 async function seed(value: CircuitState): Promise<void> {
@@ -218,5 +219,96 @@ describe("Worker and SQLite Durable Object", () => {
       const tables = ctx.storage.sql.exec<{ name: string }>("SELECT name FROM sqlite_master WHERE type='table' AND name='circuit'").toArray();
       expect(tables).toEqual([]);
     });
+  });
+
+  it("CLOSED결정은_TTL내후속요청에서_DO호출없이캐시히트하고_만료후재조회한다", async () => {
+    const baseNow = Date.now();
+    await seed(initialState(baseNow));
+    outbound.mockImplementation(() => Promise.resolve(new Response("ok")));
+    const nowSpy = vi.spyOn(Date, "now").mockReturnValue(baseNow);
+
+    const first = await exports.default.fetch("https://api.example.test/livez");
+    expect(first.status).toBe(200);
+    expect(first.headers.get("Server-Timing")).toMatch(/do;dur=\d+, origin;dur=\d+, do-cache;desc=miss/);
+
+    // OPEN으로 바뀌어도 TTL 이내에는 캐시 히트로 DO를 재호출하지 않는다.
+    await seed({ ...initialState(baseNow), mode: { kind: "OPEN", retryAt: baseNow + 120_000 } });
+    nowSpy.mockReturnValue(baseNow + POLICY.homeDecisionCacheTtlMs - 1);
+    const second = await exports.default.fetch("https://api.example.test/livez");
+    expect(second.status).toBe(200);
+    expect(second.headers.get("Server-Timing")).toMatch(/do;dur=0, origin;dur=\d+, do-cache;desc=hit/);
+    expect(outbound).toHaveBeenCalledTimes(2);
+
+    // /_ops/circuit은 캐시와 무관하게 항상 DO의 권위 상태를 반환한다.
+    const ops = await exports.default.fetch("https://api.example.test/_ops/circuit", {
+      headers: { Authorization: "Bearer ops-fixture-secret-token-32-bytes-long" }
+    });
+    expect(ops.status).toBe(200);
+    expect(await ops.text()).toContain('"kind":"OPEN"');
+
+    // TTL 만료 시점에는 DO를 다시 조회해 OPEN(503)을 반영한다.
+    nowSpy.mockReturnValue(baseNow + POLICY.homeDecisionCacheTtlMs);
+    const third = await exports.default.fetch("https://api.example.test/livez");
+    expect(third.status).toBe(503);
+    expect(outbound).toHaveBeenCalledTimes(2);
+  });
+
+  it("예약백업구간에진입하면_CLOSED캐시를우회하고_DO에즉시질의한다", async () => {
+    // 02:59:59 KST (2026-12-05T17:59:59Z -> 2026-12-06T02:59:59+09:00)
+    const beforeSchedule = Date.parse("2026-12-05T17:59:59.000Z");
+    const stillBeforeSchedule = Date.parse("2026-12-05T17:59:59.500Z");
+    const insideSchedule = Date.parse("2026-12-05T18:00:00.000Z");
+    outbound.mockImplementation(() => Promise.resolve(new Response("ok")));
+    const nowSpy = vi.spyOn(Date, "now").mockReturnValue(beforeSchedule);
+    const decide = vi.fn()
+      .mockResolvedValueOnce({ target: "home" })
+      .mockResolvedValueOnce({ target: "unavailable" });
+    const getByName = vi.fn(() => ({ decide }));
+    const worker = (await import("../src/index")).default;
+    const scheduledEnv = {
+      ...env,
+      SCHEDULE_ENABLED: "true",
+      HOME_CIRCUIT: { getByName } as unknown as Env["HOME_CIRCUIT"]
+    } as unknown as Env;
+
+    const first = await worker.fetch(new Request("https://api.example.test/livez"), scheduledEnv);
+    expect(first.status).toBe(200);
+    expect(first.headers.get("Server-Timing")).toContain("do-cache;desc=miss");
+    expect(decide).toHaveBeenCalledTimes(1);
+
+    nowSpy.mockReturnValue(stillBeforeSchedule);
+    const hit = await worker.fetch(new Request("https://api.example.test/livez"), scheduledEnv);
+    expect(hit.status).toBe(200);
+    expect(hit.headers.get("Server-Timing")).toContain("do-cache;desc=hit");
+    expect(decide).toHaveBeenCalledTimes(1);
+
+    // 03:00 KST 예약 백업 구간 진입 시 TTL이 남았어도 캐시를 우회해 DO에 즉시 질의한다.
+    nowSpy.mockReturnValue(insideSchedule);
+    const second = await worker.fetch(new Request("https://api.example.test/livez"), scheduledEnv);
+    expect(second.status).toBe(503);
+    expect(decide).toHaveBeenCalledTimes(2);
+    expect(outbound).toHaveBeenCalledTimes(2);
+  });
+
+  it("프록시예외가발생하면_CLOSED캐시를무효화해_다음요청이DO를재조회한다", async () => {
+    const baseNow = Date.now();
+    await seed(initialState(baseNow));
+    const nowSpy = vi.spyOn(Date, "now").mockReturnValue(baseNow);
+    outbound.mockImplementationOnce(() => Promise.resolve(new Response("ok")));
+    outbound.mockImplementationOnce(() => Promise.reject(new Error("transient home failure")));
+    outbound.mockImplementationOnce(() => Promise.resolve(new Response("ok-after-recheck")));
+
+    const first = await exports.default.fetch("https://api.example.test/livez");
+    expect(first.status).toBe(200);
+    expect(first.headers.get("Server-Timing")).toContain("do-cache;desc=miss");
+
+    nowSpy.mockReturnValue(baseNow + 1_000);
+    const failed = await exports.default.fetch("https://api.example.test/livez");
+    expect(failed.status).toBe(503);
+
+    nowSpy.mockReturnValue(baseNow + 1_500);
+    const afterFailure = await exports.default.fetch("https://api.example.test/livez");
+    expect(afterFailure.status).toBe(200);
+    expect(afterFailure.headers.get("Server-Timing")).toContain("do-cache;desc=miss");
   });
 });

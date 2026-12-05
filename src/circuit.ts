@@ -17,7 +17,7 @@ function isRetiredCircuitId(ctx: DurableObjectState, env: Pick<Env, "HOME_CIRCUI
   return RETIRED_HOME_CIRCUIT_NAMES.some((name) => ctx.id.equals(env.HOME_CIRCUIT.idFromName(name)));
 }
 
-type Decision = { target: "home" } | { target: "backup"; token: string } | { target: "unavailable" };
+export type Decision = { target: "home" } | { target: "backup"; token: string } | { target: "unavailable" };
 
 export class HomeCircuit extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
