@@ -9,12 +9,17 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
+import socket
+import ssl
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from unittest.mock import patch
+from urllib.error import URLError
 
 
 def load(name, filename):
@@ -587,6 +592,290 @@ class CloudRunDeployTests(unittest.TestCase):
             finally:
                 server.shutdown()
                 thread.join()
+
+
+class PrivateHealthVerificationTests(unittest.TestCase):
+    def ok(self, path):
+        return {'path': path, 'ok': True, 'status': 200}
+
+    def test_cold_start_timeout_and_503_recover_within_startup_timeout(self):
+        clock = [0.0]
+        sleeps = []
+        seen_timeouts = []
+        outcomes = iter([
+            ('timeout', 60.0),
+            ({'path': '/livez', 'ok': False, 'status': 503, 'reason': 'http_error', 'retryable': True}, 1.0),
+            (self.ok('/livez'), 0.2), (self.ok('/readyz'), 0.2),
+            (self.ok('/livez'), 0.1), (self.ok('/readyz'), 0.1),
+            (self.ok('/livez'), 0.1), (self.ok('/readyz'), 0.1),
+        ])
+
+        def fake_check(url, path, source, token, *, timeout=30):
+            seen_timeouts.append((path, timeout))
+            outcome, duration = next(outcomes)
+            clock[0] += duration
+            if outcome == 'timeout':
+                raise TimeoutError('raw-secret-must-not-leak')
+            return outcome
+
+        def fake_sleep(seconds):
+            sleeps.append(seconds)
+            clock[0] += seconds
+
+        report = health.verify('https://ziper-backup-test.a.run.app', SOURCE, 'private-id-token-marker' * 3,
+                               checks=3, interval=10, timeout=60, startup_timeout=240, retry_interval=5,
+                               check=fake_check, now=lambda: clock[0], sleep=fake_sleep)
+        self.assertTrue(report['ok'])
+        self.assertEqual(report['termination'], 'healthy')
+        self.assertEqual(report['attempts'], 5)
+        self.assertEqual(report['consecutiveSuccesses'], 3)
+        self.assertEqual(len(report['samples']), 3)
+        self.assertEqual(sleeps, [5, 5, 10, 10])
+        self.assertTrue(all(pair == [self.ok('/livez'), self.ok('/readyz')] for pair in report['samples']))
+        self.assertEqual(seen_timeouts[0], ('/livez', 60))
+        self.assertEqual(report['events'][0]['reason'], 'private_health_timeout')
+        self.assertTrue(report['events'][0]['retryable'])
+        self.assertEqual(report['events'][1]['status'], 503)
+        self.assertTrue(report['events'][1]['retryable'])
+        serialized = json.dumps(report)
+        self.assertNotIn('raw-secret-must-not-leak', serialized)
+        self.assertNotIn('private-id-token-marker', serialized)
+
+    def test_transient_failure_resets_consecutive_successes_and_samples(self):
+        clock = [0.0]
+        sleeps = []
+        outcomes = iter([
+            self.ok('/livez'), self.ok('/readyz'),
+            self.ok('/livez'), self.ok('/readyz'),
+            self.ok('/livez'), {'path': '/readyz', 'ok': False, 'status': 503, 'reason': 'http_error', 'retryable': True},
+            self.ok('/livez'), self.ok('/readyz'),
+            self.ok('/livez'), self.ok('/readyz'),
+            self.ok('/livez'), self.ok('/readyz'),
+        ])
+
+        def fake_check(url, path, source, token, *, timeout=30):
+            clock[0] += 0.5
+            return next(outcomes)
+
+        def fake_sleep(seconds):
+            sleeps.append(seconds)
+            clock[0] += seconds
+
+        report = health.verify('https://ziper-backup-test.a.run.app', SOURCE, 't' * 40,
+                               checks=3, interval=10, timeout=60, startup_timeout=240, retry_interval=5,
+                               check=fake_check, now=lambda: clock[0], sleep=fake_sleep)
+        self.assertTrue(report['ok'])
+        self.assertEqual(report['termination'], 'healthy')
+        self.assertEqual(report['attempts'], 6)
+        self.assertEqual(report['consecutiveSuccesses'], 3)
+        self.assertEqual(len(report['samples']), 3)
+        self.assertEqual(sleeps, [10, 10, 5, 10, 10])
+
+    def test_non_retryable_errors_fail_fast_even_with_startup_timeout(self):
+        cases = [
+            ('http_401', {'path': '/livez', 'ok': False, 'status': 401, 'reason': 'http_error', 'retryable': False}, 'http_error'),
+            ('http_403', {'path': '/livez', 'ok': False, 'status': 403, 'reason': 'http_error', 'retryable': False}, 'http_error'),
+            ('http_500', {'path': '/livez', 'ok': False, 'status': 500, 'reason': 'http_error', 'retryable': False}, 'http_error'),
+            ('contract', {'path': '/livez', 'ok': False, 'status': 200, 'reason': 'response_contract_invalid', 'retryable': False}, 'response_contract_invalid'),
+            ('redirect', health.Refused('redirect_rejected'), 'redirect_rejected'),
+            ('tls', URLError(ssl.SSLError('raw-tls-marker')), 'tls_error'),
+            ('dns_permanent', URLError(socket.gaierror(socket.EAI_NONAME, 'raw-dns-marker')), 'private_health_request_failed'),
+        ]
+        for name, outcome, expected_reason in cases:
+            with self.subTest(case=name):
+                calls = []
+                sleeps = []
+
+                def fake_check(url, path, source, token, *, timeout=30):
+                    calls.append(path)
+                    if isinstance(outcome, Exception):
+                        raise outcome
+                    return outcome
+
+                report = health.verify('https://ziper-backup-test.a.run.app', SOURCE, 't' * 40,
+                                       timeout=60, startup_timeout=240, retry_interval=5,
+                                       check=fake_check, sleep=sleeps.append)
+                self.assertFalse(report['ok'])
+                self.assertEqual(report['termination'], 'non_retryable')
+                self.assertEqual(report['reason'], expected_reason)
+                self.assertEqual(calls, ['/livez'])
+                self.assertEqual(sleeps, [])
+                serialized = json.dumps(report)
+                self.assertNotIn('raw-tls-marker', serialized)
+                self.assertNotIn('raw-dns-marker', serialized)
+
+    def test_default_fail_fast_mode_does_not_retry_transient_failures(self):
+        calls = []
+        sleeps = []
+
+        def fake_check(url, path, source, token, *, timeout=30):
+            calls.append(path)
+            return {'path': path, 'ok': False, 'status': 503, 'reason': 'http_error', 'retryable': True}
+
+        report = health.verify('https://ziper-backup-test.a.run.app', SOURCE, 't' * 40,
+                               check=fake_check, sleep=sleeps.append)
+        self.assertFalse(report['ok'])
+        self.assertEqual(report['termination'], 'fail_fast')
+        self.assertEqual(calls, ['/livez'])
+        self.assertEqual(sleeps, [])
+
+    def test_startup_deadline_bounds_last_request_timeout_and_sleep(self):
+        clock = [0.0]
+        sleeps = []
+        seen_timeouts = []
+
+        def fake_check(url, path, source, token, *, timeout=30):
+            seen_timeouts.append(timeout)
+            clock[0] += timeout
+            raise TimeoutError()
+
+        def fake_sleep(seconds):
+            sleeps.append(seconds)
+            clock[0] += seconds
+
+        report = health.verify('https://ziper-backup-test.a.run.app', SOURCE, 't' * 40,
+                               checks=3, interval=10, timeout=60, startup_timeout=100, retry_interval=5,
+                               check=fake_check, now=lambda: clock[0], sleep=fake_sleep)
+        self.assertFalse(report['ok'])
+        self.assertEqual(report['termination'], 'deadline')
+        self.assertEqual(report['reason'], 'private_health_startup_deadline_exceeded')
+        self.assertEqual(seen_timeouts, [60, 35.0])
+        self.assertEqual(sleeps, [5])
+        self.assertEqual(clock[0], 100.0)
+
+    def test_final_success_at_exact_deadline_is_healthy(self):
+        clock = [0.0]
+        sleeps = []
+        attempt = [0]
+
+        def fake_check(url, path, source, token, *, timeout=30):
+            if path == '/readyz':
+                attempt[0] += 1
+                if attempt[0] == 2:
+                    clock[0] = 20.0
+            return self.ok(path)
+
+        def fake_sleep(seconds):
+            sleeps.append(seconds)
+            clock[0] += seconds
+
+        report = health.verify('https://ziper-backup-test.a.run.app', SOURCE, 't' * 40,
+                               checks=2, interval=10, timeout=60, startup_timeout=20, retry_interval=5,
+                               check=fake_check, now=lambda: clock[0], sleep=fake_sleep)
+        self.assertTrue(report['ok'])
+        self.assertEqual(report['termination'], 'healthy')
+        self.assertEqual(report['consecutiveSuccesses'], 2)
+        self.assertEqual(len(report['samples']), 2)
+
+    def test_real_slow_http_server_times_out_then_recovers_and_writes_atomic_progress(self):
+        counter = {'calls': 0}
+
+        class SlowColdStartHandler(BaseHTTPRequestHandler):
+            redirect = False
+
+            def do_GET(self):
+                counter['calls'] += 1
+                if self.redirect:
+                    self.send_response(302)
+                    self.send_header('Location', 'https://example.invalid/')
+                    self.end_headers()
+                    return
+                if counter['calls'] == 1:
+                    time.sleep(0.45)
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/json')
+                self.send_header('Cache-Control', 'no-store')
+                self.send_header('X-Ziper-Origin', 'cloudrun')
+                self.send_header('X-Ziper-Release', SOURCE)
+                self.end_headers()
+                try:
+                    self.wfile.write(json.dumps({'status': 'UP'}).encode())
+                except BrokenPipeError:
+                    pass
+
+            def log_message(self, *args):
+                pass
+
+        with ThreadingHTTPServer(('127.0.0.1', 0), SlowColdStartHandler) as server:
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                url = 'http://127.0.0.1:' + str(server.server_port)
+                with tempfile.TemporaryDirectory() as directory:
+                    output = Path(directory) / 'cloud-run-health.json'
+                    snapshots = []
+
+                    def save(report):
+                        pending = output.with_name(output.name + '.next')
+                        pending.write_text(json.dumps(report, indent=2) + '\n')
+                        pending.replace(output)
+                        snapshots.append(report['termination'])
+
+                    report = health.verify(url, SOURCE, 'private-id-token-marker' * 3,
+                                           checks=2, interval=0.01, timeout=0.15, startup_timeout=5,
+                                           retry_interval=0.05, progress=save)
+                    self.assertTrue(report['ok'])
+                    self.assertEqual(report['termination'], 'healthy')
+                    self.assertEqual(len(report['samples']), 2)
+                    self.assertGreaterEqual(report['attempts'], 3)
+                    self.assertEqual(report['events'][0]['reason'], 'private_health_timeout')
+                    self.assertTrue(report['events'][0]['retryable'])
+                    self.assertIn('running', snapshots)
+                    self.assertEqual(snapshots[-1], 'healthy')
+                    saved = json.loads(output.read_text())
+                    self.assertEqual(saved, report)
+                    self.assertNotIn('private-id-token-marker', output.read_text())
+
+                    SlowColdStartHandler.redirect = True
+                    before = counter['calls']
+                    redirect_report = health.verify(url, SOURCE, 'private-id-token-marker' * 3,
+                                                    checks=2, interval=0.01, timeout=1, startup_timeout=5,
+                                                    retry_interval=0.05)
+                    self.assertFalse(redirect_report['ok'])
+                    self.assertEqual(redirect_report['termination'], 'non_retryable')
+                    self.assertEqual(redirect_report['reason'], 'redirect_rejected')
+                    self.assertEqual(counter['calls'], before + 1)
+            finally:
+                server.shutdown()
+                thread.join()
+
+    def test_deploy_home_workflow_configures_bounded_cloud_run_startup_timeout(self):
+        workflow = (Path(__file__).resolve().parents[1] / '.github/workflows/deploy-home.yml').read_text()
+        self.assertIn('timeout --signal=KILL 255s python3 scripts/verify-cloud-run.py', workflow)
+        self.assertIn('--checks 3 --interval 10 --timeout 60', workflow)
+        self.assertIn('--startup-timeout 240 --retry-interval 5', workflow)
+        self.assertIn('--output dist/cloud-run-health.json', workflow)
+
+    def test_cli_output_satisfies_paired_evidence_contract(self):
+        paired = load('paired_evidence', 'verify-paired-evidence.py')
+        root = Path(__file__).resolve().parents[1]
+        evidence = root / 'docs/evidence/2026-11-07/resumed-paired'
+        execution = json.loads((evidence / 'execution.json').read_text())
+        source = execution['sourceSha']
+        with tempfile.TemporaryDirectory() as directory:
+            attempt_dir = Path(directory) / 'attempt'
+            shutil.copytree(evidence / 'attempt-1', attempt_dir)
+            output = attempt_dir / 'cloud-run-health-attempt-1/cloud-run-health.json'
+            stdout = io.StringIO()
+            with patch.dict(os.environ, {'CLOUD_RUN_ID_TOKEN': 'private-id-token-marker' * 3}), \
+                    patch.object(sys, 'argv', [
+                        'verify-cloud-run.py',
+                        '--url', 'https://ziper-backup-test.a.run.app',
+                        '--source', source,
+                        '--checks', '3', '--interval', '1',
+                        '--timeout', '60', '--startup-timeout', '240', '--retry-interval', '5',
+                        '--output', str(output),
+                    ]), \
+                    patch.object(sys, 'stdout', stdout), \
+                    patch.object(health, 'probe', side_effect=lambda url, path, src, tok, *, timeout=30: self.ok(path)), \
+                    patch.object(health.time, 'sleep'):
+                self.assertEqual(health.main(), 0)
+            written = json.loads(output.read_text())
+            self.assertEqual(written['termination'], 'healthy')
+            self.assertEqual(written['consecutiveSuccesses'], 3)
+            self.assertNotIn('private-id-token-marker', output.read_text())
+            verified = paired.verify(attempt_dir, source, execution['infraSha'], str(execution['runId']), 1)
+            self.assertTrue(verified['ok'])
 
 
 class OidcTrustTests(unittest.TestCase):
