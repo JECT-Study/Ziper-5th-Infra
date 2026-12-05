@@ -31,7 +31,9 @@ export default {
         if (!actual || !expected || !crypto.subtle.timingSafeEqual(actual, expected)) return new Response(null, { status: 404 });
         return Response.json(await env.HOME_CIRCUIT.getByName("ziper-home-v1").snapshot(), { headers: { "Cache-Control": "no-store" } });
       }
+      const doStartedAt = Date.now();
       const decision = await env.HOME_CIRCUIT.getByName("ziper-home-v1").decide();
+      const doDurationMs = Math.max(0, Date.now() - doStartedAt);
       if (decision.target === "unavailable") return unavailable();
       const origin = decision.target === "home" ? config.homeOrigin : config.backupOrigin;
       if (!origin) return unavailable();
@@ -49,9 +51,12 @@ export default {
       const upstream = new Request(destination, request);
       const signal = AbortSignal.any([request.signal, AbortSignal.timeout(POLICY.requestTimeoutMs)]);
       // No cross-origin retry, including GET: a consumed body or uncertain write is never replayed.
+      const originStartedAt = Date.now();
       const response = await fetch(new Request(upstream, { headers, redirect: "manual", signal, cache: "no-store" }));
+      const originDurationMs = Math.max(0, Date.now() - originStartedAt);
       const result = new Response(response.body, response);
       result.headers.set("Cache-Control", "no-store");
+      result.headers.append("Server-Timing", `do;dur=${doDurationMs}, origin;dur=${originDurationMs}`);
       for (const name of ["CF-Access-Client-Id", "CF-Access-Client-Secret", "CF-Access-Jwt-Assertion", "X-Serverless-Authorization"]) result.headers.delete(name);
       // Access issues a CF_Authorization session for the protected origin; relaying it would let any
       // public caller reuse the Worker's service-token session against that origin.

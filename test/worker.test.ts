@@ -177,4 +177,17 @@ describe("Worker and SQLite Durable Object", () => {
     expect(outbound).toHaveBeenCalledTimes(1);
   });
 
+  it("응답에_DO와_upstream_소요시간을_ServerTiming으로_기록하고_기존헤더를보존한다", async () => {
+    await seed(initialState(Date.now()));
+    outbound.mockImplementationOnce(() => Promise.resolve(new Response("ok", {
+      headers: { "Server-Timing": "app;dur=3" }
+    })));
+    const response = await exports.default.fetch("https://api.example.test/livez");
+    expect(response.status).toBe(200);
+    const serverTiming = response.headers.get("Server-Timing") ?? "";
+    expect(serverTiming).toContain("app;dur=3");
+    expect(serverTiming).toMatch(/do;dur=\d+, origin;dur=\d+/);
+    expect(serverTiming).not.toContain("home.example.test");
+    expect(serverTiming).not.toContain("test-secret");
+  });
 });
