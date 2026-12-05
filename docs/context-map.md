@@ -45,3 +45,5 @@
 - [0017 외부 커스텀 도메인(Cloudflare for SaaS)의 `ziper-edge` Worker 경유 라우팅](adr/0017-custom-hostname-edge-routing.md)
 
 - [0018 쌍 배포에서 홈(Flyway 실행) 선행 배포와 실패 Cloud Run revision 대체 허용](adr/0018-home-first-paired-deployment-order.md)
+
+- [0019 홈 서킷 브레이커 Durable Object `ziper-home-v2` 전환 및 `apac-ne` 위치 힌트 적용](adr/0019-home-circuit-do-v2-apac-ne.md) — 0001의 고정 DO 이름(`ziper-home-v1`)을 대체

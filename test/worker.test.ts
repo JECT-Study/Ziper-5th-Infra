@@ -1,6 +1,8 @@
 import { env, exports } from "cloudflare:workers";
 import { abortAllDurableObjects, reset, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { getHomeCircuit, HOME_CIRCUIT_LOCATION_HINT, HOME_CIRCUIT_NAME } from "../src/circuit";
+import type { HomeCircuit } from "../src/circuit";
 import { initialState, POLICY, stateSchema } from "../src/policy";
 import type { CircuitState } from "../src/policy";
 
@@ -11,7 +13,7 @@ beforeEach(() => {
 });
 afterEach(async () => { vi.unstubAllGlobals(); await reset(); });
 
-const circuit = () => env.HOME_CIRCUIT.getByName("ziper-home-v1");
+const circuit = () => getHomeCircuit(env);
 async function seed(value: CircuitState): Promise<void> {
   await runInDurableObject(circuit(), async (_instance, ctx) => {
     ctx.storage.sql.exec("UPDATE circuit SET state=? WHERE id=1", JSON.stringify(value));
@@ -189,5 +191,32 @@ describe("Worker and SQLite Durable Object", () => {
     expect(serverTiming).toMatch(/do;dur=\d+, origin;dur=\d+/);
     expect(serverTiming).not.toContain("home.example.test");
     expect(serverTiming).not.toContain("test-secret");
+  });
+
+  it("활성회로DO를_ziper-home-v2와_apac-ne힌트로_조회한다", () => {
+    const stub = {} as DurableObjectStub<HomeCircuit>;
+    const getByName = vi.fn(() => stub);
+    const fakeEnv = { HOME_CIRCUIT: { getByName } as unknown as Env["HOME_CIRCUIT"] };
+    expect(HOME_CIRCUIT_NAME).toBe("ziper-home-v2");
+    expect(HOME_CIRCUIT_LOCATION_HINT).toBe("apac-ne");
+    expect(getHomeCircuit(fakeEnv)).toBe(stub);
+    expect(getByName).toHaveBeenCalledWith("ziper-home-v2", { locationHint: "apac-ne" });
+  });
+
+  it("은퇴한_ziper-home-v1알람이실행되면_홈검사를중단하고_스토리지와알람을정리한다", async () => {
+    const legacy = env.HOME_CIRCUIT.getByName("ziper-home-v1");
+    await runInDurableObject(legacy, async (_instance, ctx) => {
+      ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS circuit (id INTEGER PRIMARY KEY CHECK (id=1), state TEXT NOT NULL)");
+      ctx.storage.sql.exec("INSERT OR REPLACE INTO circuit VALUES (1, ?)", JSON.stringify(initialState(Date.now())));
+      await ctx.storage.setAlarm(Date.now() + 60_000);
+    });
+    expect(await legacy.decide()).toEqual({ target: "unavailable" });
+    expect(await runDurableObjectAlarm(legacy)).toBe(true);
+    expect(outbound).not.toHaveBeenCalled();
+    await runInDurableObject(legacy, async (_instance, ctx) => {
+      expect(await ctx.storage.getAlarm()).toBeNull();
+      const tables = ctx.storage.sql.exec<{ name: string }>("SELECT name FROM sqlite_master WHERE type='table' AND name='circuit'").toArray();
+      expect(tables).toEqual([]);
+    });
   });
 });

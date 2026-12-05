@@ -1,5 +1,6 @@
 import { getConfig, homeHeaders } from "./config";
 import { POLICY } from "./policy";
+import { getHomeCircuit } from "./circuit";
 export { HomeCircuit } from "./circuit";
 
 function unavailable(): Response {
@@ -29,10 +30,10 @@ export default {
         const encoder = new TextEncoder();
         const [actual, expected] = await Promise.all([supplied, `Bearer ${env.OPS_READ_TOKEN}`].map(value => crypto.subtle.digest("SHA-256", encoder.encode(value))));
         if (!actual || !expected || !crypto.subtle.timingSafeEqual(actual, expected)) return new Response(null, { status: 404 });
-        return Response.json(await env.HOME_CIRCUIT.getByName("ziper-home-v1").snapshot(), { headers: { "Cache-Control": "no-store" } });
+        return Response.json(await getHomeCircuit(env).snapshot(), { headers: { "Cache-Control": "no-store" } });
       }
       const doStartedAt = Date.now();
-      const decision = await env.HOME_CIRCUIT.getByName("ziper-home-v1").decide();
+      const decision = await getHomeCircuit(env).decide();
       const doDurationMs = Math.max(0, Date.now() - doStartedAt);
       if (decision.target === "unavailable") return unavailable();
       const origin = decision.target === "home" ? config.homeOrigin : config.backupOrigin;

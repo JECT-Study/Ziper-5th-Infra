@@ -1,11 +1,12 @@
 import { env, exports } from "cloudflare:workers";
 import { reset, runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { getHomeCircuit } from "../src/circuit";
 import { initialState } from "../src/policy";
 import { z } from "zod";
 
 const outbound = vi.fn<typeof fetch>();
-const circuit = () => env.HOME_CIRCUIT.getByName("ziper-home-v1");
+const circuit = () => getHomeCircuit(env);
 beforeEach(() => {
   outbound.mockReset().mockImplementation(() => { throw new Error("Unexpected outbound request"); });
   vi.stubGlobal("fetch", outbound);
