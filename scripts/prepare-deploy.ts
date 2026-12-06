@@ -16,6 +16,7 @@ const envSchema = z.object({
 const configSchema = z.object({
   name: z.literal("ziper-edge"), main: z.string(), compatibility_date: z.string(),
   compatibility_flags: z.array(z.string()), workers_dev: z.literal(false), preview_urls: z.literal(false),
+  placement: z.strictObject({ region: z.string().min(1) }),
   observability: z.object({ enabled: z.boolean(), head_sampling_rate: z.number() }),
   durable_objects: z.object({ bindings: z.array(z.object({ name: z.string(), class_name: z.string() })) }),
   migrations: z.array(z.object({ tag: z.string(), new_sqlite_classes: z.array(z.string()) })),

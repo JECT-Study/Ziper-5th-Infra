@@ -64,6 +64,8 @@ deploy job은 packages:read의 별도 job 토큰, 작은 metadata JSON과 고정
 
 업로드 결과가 불명확하면 재실행하기 전에 Cloudflare 배포·route·DO 마이그레이션 상태를 조회한다. 배포 후 공개 검사가 실패해도 자동으로 route를 제거하거나 namespace를 삭제하지 않는다. 기존 DO는 OPEN 상태를 보존하므로 새 코드 업로드만으로 즉시 홈 라우팅이 재개되지 않을 수 있다. 관측 결과와 쿨다운·HALF_OPEN 상태를 먼저 확인한다.
 
+배포 설정에는 서울을 기준으로 한 `placement.region: "aws:ap-northeast-2"`를 전달한다([ADR 0021](adr/0021-worker-placement-near-seoul.md)). 배포 후 같은 한국 회선에서 이전과 동일한 읽기 요청으로 응답의 `CF-Ray`, `CF-Placement`, `Server-Timing`과 클라이언트 전체 시간을 기록한다. 연결을 새로 맺은 요청과 재사용한 요청을 구분하고, `do;dur`는 DO 캐시 미스끼리 비교한다. 공개 `/readyz`에서 홈 응답을 확인하고, 백업은 기존 예약 운영 구간이나 합의된 장애 전환 검증에서 별도로 확인한다.
+
 ## 장애 대응과 검증 순서
 
 로그의 `circuit_transition`에는 이전·다음 상태와 세대 번호만 남긴다. 요청·헤더·본문·토큰·원본 예외는 기록하지 않는다. 라우터 오류는 `edge_request_unavailable`로 기록한다. 10% 로그 샘플링이므로 로그가 없다는 사실로 상태 전이가 없었다고 판단하지 않는다. Cloudflare DO 조회와 실제 응답을 함께 확인한다. 운영 원인 진단을 위한 세부 오류 분류·알림은 후속 과제다. Worker 프록시 응답에는 `Server-Timing: do;dur=<ms>, origin;dur=<ms>, do-cache;desc=<hit|miss>` 헤더를 덧붙여(기존 upstream `Server-Timing` 보존) DO 라우팅 결정·5초 단기 `CLOSED` 캐시 적중 여부([ADR 0020](adr/0020-worker-closed-decision-short-cache.md))·origin(Tunnel/Cloud Run) 소요 시간을 분리 관측하며, 비밀·origin 호스트명은 기록하지 않는다.
