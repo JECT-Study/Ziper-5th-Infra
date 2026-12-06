@@ -49,3 +49,5 @@
 - [0019 홈 서킷 브레이커 Durable Object `ziper-home-v2` 전환 및 `apac-ne` 위치 힌트 적용](adr/0019-home-circuit-do-v2-apac-ne.md) — 0001의 고정 DO 이름(`ziper-home-v1`)을 대체
 
 - [0020 Worker isolate의 `CLOSED` 라우팅 결정 단기(5초) 캐시 도입](adr/0020-worker-closed-decision-short-cache.md) — 0001의 PoP 캐시 미사용 결정을 5초 단기 `CLOSED` 캐시로 부분 개정
+
+- [0021 서울 인접 Cloudflare 거점에서 Worker 실행](adr/0021-worker-placement-near-seoul.md)

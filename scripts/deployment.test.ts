@@ -8,6 +8,7 @@ import { z } from "zod";
 import { createHash } from "node:crypto";
 
 const configSchema = z.object({
+  placement: z.object({ region: z.string() }),
   vars: z.object({ BACKUP_ENABLED: z.string(), EXTRA_PUBLIC_ORIGINS: z.string() }),
   routes: z.array(z.object({ pattern: z.string(), zone_name: z.string() }))
 });
@@ -103,6 +104,7 @@ await test("배포설정경계_경로와비밀파일을검사하고_잘못된설
     assert.ok(!(valid.stdout + valid.stderr).includes("fixture-secret"));
     const raw = readFileSync(".wrangler/deployment/wrangler.json", "utf8");
     const config = configSchema.parse(JSON.parse(raw));
+    assert.equal(config.placement.region, "aws:ap-northeast-2");
     assert.deepEqual(config.routes, [{ pattern: "api.example.test/*", zone_name: "example.test" }]);
     assert.equal(config.vars.BACKUP_ENABLED, "false");
     assert.equal(config.vars.EXTRA_PUBLIC_ORIGINS, "");
