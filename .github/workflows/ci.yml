@@ -23,7 +23,14 @@ jobs:
         with:
           node-version: '24'
           cache: npm
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version: '1.24'
+          cache: false
       - run: npm ci
       - run: npm run check
+      - name: Test Tokyo edge relay
+        working-directory: relay
+        run: go test -v ./...
       - name: Verify generated binding declarations
         run: git diff --exit-code -- worker-configuration.d.ts

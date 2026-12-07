@@ -1,0 +1,81 @@
+name: Deploy Tokyo edge relay manually
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+  id-token: write
+concurrency:
+  group: production-tokyo-relay
+  cancel-in-progress: false
+jobs:
+  require-main-ci:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Require successful push CI for this exact main commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          python3 scripts/require-main-ci.py
+          --target "$GITHUB_REPOSITORY:$GITHUB_SHA"
+          --timeout-seconds 600
+          --poll-interval-seconds 15
+  deploy:
+    needs: require-main-ci
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: production
+    env:
+      RELAY_GCP_PROJECT: ${{ vars.RELAY_GCP_PROJECT || 'ziper-edge-relay' }}
+      RELAY_GCP_REGION: asia-northeast1
+      RELAY_SERVICE_NAME: ziper-edge-relay
+      RELAY_AR_REPO: ziper-relay
+      UPSTREAM_ORIGIN: ${{ vars.PUBLIC_ORIGIN || 'https://api-ziper.joonamin.dev' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version: '1.24'
+          cache: false
+      - name: Run Go relay tests
+        working-directory: relay
+        run: go test -v ./...
+      - name: Run relay deployment script tests
+        run: python3 scripts/test-tokyo-relay-deploy.py
+      - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+        with:
+          workload_identity_provider: ${{ vars.RELAY_GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.RELAY_GCP_DEPLOYER_SA }}
+      - uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3
+      - name: Build and push Tokyo relay image
+        run: |
+          IMAGE="${RELAY_GCP_REGION}-docker.pkg.dev/${RELAY_GCP_PROJECT}/${RELAY_AR_REPO}/${RELAY_SERVICE_NAME}:${GITHUB_SHA}"
+          gcloud auth print-access-token | docker login -u oauth2accesstoken --password-stdin "https://${RELAY_GCP_REGION}-docker.pkg.dev" >/dev/null
+          docker build --platform linux/amd64 -t "$IMAGE" relay
+          docker push "$IMAGE"
+          echo "RELAY_IMAGE=$IMAGE" >> "$GITHUB_ENV"
+      - name: Deploy Cloud Run relay and 5-minute warm-up cron
+        run: >-
+          python3 scripts/deploy-tokyo-relay.py
+          --project "$RELAY_GCP_PROJECT"
+          --region "$RELAY_GCP_REGION"
+          --service "$RELAY_SERVICE_NAME"
+          --image "$RELAY_IMAGE"
+          --upstream-origin "$UPSTREAM_ORIGIN"
+          --min-instances 0
+          --max-instances 2
+          --schedule "*/5 * * * *"
+          --timezone "Asia/Seoul"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: tokyo-relay-deploy
+          path: dist/tokyo-relay-deploy.json
+          if-no-files-found: ignore

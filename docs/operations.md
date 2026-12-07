@@ -196,3 +196,13 @@ Cloud SDK592의 run services/revisions describe는 없는 객체에 NOT_FOUND �
 ### 쌍 배포 증거 대조
 
 `scripts/verify-paired-evidence.py`는 시도별 `run.json`, `jobs.json`, `artifacts.json`과 내려받은 artifact를 대조한다. 같은 main SHA·고정 Infra SHA·run/attempt의 네 job 성공, 전달 증거·이미지·양쪽 health·Discord 조회가 모두 일치해야 통과한다. 최초 성공 뒤 같은 run을 전체 재실행하고 `--compare`에 최초 검증 결과를 넘겨 이미지·revision 유지와 서로 다른 성공 메시지를 확인한다. 제공된 자료의 일관성 검사이며 별도 provider 조회나 Worker 장애·전환 실험을 대신하지 않는다. `test-paired-evidence.py`는 보존한 실제 성공 자료를 복사·변조해 다른 시도의 job, 다른 run의 artifact, 오래된 릴리스·누락된 전달·실패한 Discord 조회를 거부하는지 검사한다.
+
+## 도쿄 Cloud Run 앞단 릴레이와 웜업 크론 (임시 완화 패치)
+
+Cloudflare Free 존(`joonamin.dev`)의 한국 ISP → 미국 서부(`LAX`/`SEA`) 우회를 완화하기 위해, 기존 `ziper-production`과 격리된 별도 GCP 프로젝트 **`ziper-edge-relay`**(`asia-northeast1`)에 경량 Go 릴레이(`relay/`)와 5분 웜업 크론(`ziper-relay-warmup`)을 둔다([ADR 0022](adr/0022-tokyo-cloud-run-edge-relay.md)). `scripts/deploy-tokyo-relay.py`는 `ziper-production`을 대상으로 삼는 실행을 거부해 기존 `ziper-backup`의 월 1,000원 Cloud Run Native Spend Cap을 보호한다.
+
+- **배포**: main CI 성공 후 `Deploy Tokyo edge relay manually`(`.github/workflows/deploy-tokyo-relay.yml`)를 수동 실행하거나, 격리된 `ziper-edge-relay` 프로젝트에서 `scripts/deploy-tokyo-relay.py`로 배포한다.
+- **웜업 크론**: `asia-northeast1` Cloud Scheduler `ziper-relay-warmup`(`*/5 * * * *`, `Asia/Seoul`, 재시도 `0`)이 업스트림(Cloudflare·DO·홈서버)을 호출하지 않는 릴레이 로컬 `/_relay/healthz`만 호출해 `min-instances=0` 콜드스타트를 완화한다.
+- **공개 도메인 연결 및 롤백**: `*.run.app`에서 `/_relay/healthz` 200과 `/readyz`의 `CF-Ray: NRT` · `CF-Placement: remote-ICN`을 확인한 뒤, `ziper.cc` DNS에 Google 도메인 검증 TXT 1줄과 `api.ziper.cc CNAME ghs.googlehosted.com`(회색 구름 DNS-Only)을 적용한다. 문제가 생기면 `api.ziper.cc` CNAME을 기존 `api-ziper.joonamin.dev`로 되돌려 즉시 롤백한다.
+- **클라이언트 IP 보존**: 릴레이를 거치면 Cloudflare `CF-Connecting-IP`가 릴레이 IP로 단일화되므로, 백엔드(`ClientIpProperties`)가 커스텀 헤더(`RELAY_CLIENT_IP_HEADER`)와 32바이트 이상 공유 비밀(`X-Ziper-Edge-Secret`)을 사용하도록 함께 동기화한다.
+- **추후 제거**: 이 릴레이와 웜업 크론은 임시 패치로 추가된 계층이다. 근본적인 앞단 단순화·DB 구간 최적화가 완료되어 릴레이 없이도 목표 지연과 failover 계약이 확인되면 `ziper-edge-relay` 서비스·크론·프로젝트를 폐기한다.

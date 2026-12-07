@@ -51,3 +51,5 @@
 - [0020 Worker isolate의 `CLOSED` 라우팅 결정 단기(5초) 캐시 도입](adr/0020-worker-closed-decision-short-cache.md) — 0001의 PoP 캐시 미사용 결정을 5초 단기 `CLOSED` 캐시로 부분 개정
 
 - [0021 서울 인접 Cloudflare 거점에서 Worker 실행](adr/0021-worker-placement-near-seoul.md)
+
+- [0022 Cloudflare Free 한국 해외 우회 완화를 위한 임시 도쿄 Cloud Run 릴레이 및 웜업 크론 도입](adr/0022-tokyo-cloud-run-edge-relay.md) — 임시 완화 패치, 추후 근본 해결 및 제거 예정
