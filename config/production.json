@@ -7,8 +7,8 @@
   },
   "monthlyBudgetUsd": 1,
   "secretVersions": {
-    "ziper-runtime-properties": "6",
-    "ziper-home-migration-properties": "1",
+    "ziper-runtime-properties": "7",
+    "ziper-home-migration-properties": "2",
     "ziper-db-ca": "1"
   }
 }
