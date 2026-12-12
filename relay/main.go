@@ -22,12 +22,13 @@ import (
 )
 
 const (
-	defaultPort              = "8080"
-	defaultUpstreamOrigin    = "https://api-ziper.joonamin.dev"
-	defaultRegion            = "asia-northeast1"
-	defaultProxySecretHeader = "X-Ziper-Edge-Secret"
-	minProxySecretBytes      = 32
-	healthzPath              = "/_relay/healthz"
+	defaultPort                  = "8080"
+	defaultUpstreamOrigin        = "https://api-ziper.joonamin.dev"
+	defaultRegion                = "asia-northeast1"
+	defaultProxySecretHeader     = "X-Ziper-Edge-Secret"
+	minProxySecretBytes          = 32
+	healthzPath                  = "/_relay/healthz"
+	defaultResponseHeaderTimeout = 50 * time.Second
 )
 
 var (
@@ -242,7 +243,7 @@ func defaultTransport() *http.Transport {
 		MaxIdleConnsPerHost:   100,
 		IdleConnTimeout:       90 * time.Second,
 		TLSHandshakeTimeout:   5 * time.Second,
-		ResponseHeaderTimeout: 25 * time.Second,
+		ResponseHeaderTimeout: defaultResponseHeaderTimeout,
 		ExpectContinueTimeout: 1 * time.Second,
 		TLSClientConfig:       &tls.Config{MinVersion: tls.VersionTLS12},
 	}

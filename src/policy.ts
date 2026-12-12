@@ -9,7 +9,7 @@ export const POLICY = Object.freeze({
   recoverySuccesses: 3,
   staleAfterMs: 120_000,
   probeTimeoutMs: 5_000,
-  requestTimeoutMs: 30_000,
+  requestTimeoutMs: 45_000,
   homeDecisionCacheTtlMs: 5_000
 });
 

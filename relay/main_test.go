@@ -350,3 +350,10 @@ func TestDialFastestResolvedIPHandlesDirectIPAndMultiAddr(t *testing.T) {
 	}
 	_ = conn.Close()
 }
+
+func TestDefaultTransportResponseHeaderTimeoutExceedsWorkerTimeout(t *testing.T) {
+	tr := defaultTransport()
+	if tr.ResponseHeaderTimeout != 50*time.Second {
+		t.Fatalf("ResponseHeaderTimeout = %v, want 50s", tr.ResponseHeaderTimeout)
+	}
+}

@@ -162,7 +162,7 @@ def build_deploy_args(cfg):
         '--memory', '256Mi',
         '--concurrency', '80',
         '--no-cpu-boost',
-        '--timeout', '30',
+        '--timeout', '60',
         '--set-env-vars', ','.join(env_pairs),
     ]
     if cfg['proxySecretRef']:

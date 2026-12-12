@@ -56,9 +56,9 @@ def provider():
     return {'metadata': {'annotations': {'run.googleapis.com/maxScale': '1', 'run.googleapis.com/minScale': '0'}},
             'spec': {'template': {'metadata': {'annotations': {
                 'run.googleapis.com/cpu-throttling': 'true',
-                'run.googleapis.com/startup-cpu-boost': 'false',
+                'run.googleapis.com/startup-cpu-boost': 'true',
                 'run.googleapis.com/execution-environment': 'gen2'}},
-                'spec': {'containerConcurrency': 20, 'timeoutSeconds': 30, 'serviceAccountName': deploy.RUNTIME,
+                'spec': {'containerConcurrency': 20, 'timeoutSeconds': 45, 'serviceAccountName': deploy.RUNTIME,
                          'volumes': [
                              {'name': 'config-volume-uniquename', 'secret': {'secretName': 'ziper-runtime-properties',
                               'items': [{'key': versions['ziper-runtime-properties'], 'path': 'application.properties'}]}},
@@ -371,7 +371,9 @@ class CloudRunDeployTests(unittest.TestCase):
             self.assertEqual(len(mutations), 1)
             args = mutations[0]
             self.assertIn('--cpu-throttling', args)
-            self.assertIn('--no-cpu-boost', args)
+            self.assertIn('--cpu-boost', args)
+            self.assertNotIn('--no-cpu-boost', args)
+            self.assertIn('--timeout=45', args)
             self.assertIn('--max=1', args)
             self.assertIn('--min=0', args)
             self.assertIn('--revision-suffix=s' + SOURCE, args)
@@ -381,6 +383,15 @@ class CloudRunDeployTests(unittest.TestCase):
             deployment_env = next(arg.removeprefix('--set-env-vars=') for arg in args
                                   if arg.startswith('--set-env-vars='))
             self.assertIn('APP_STORAGE_WORKERENABLED=false', deployment_env.split(','))
+
+    def test_revision_requires_cpu_boost_and_45s_timeout(self):
+        disabled_boost = revision()
+        disabled_boost['metadata']['annotations']['run.googleapis.com/startup-cpu-boost'] = 'false'
+        self.assertFalse(deploy.revision_matches(disabled_boost, mirror()))
+
+        short_timeout = revision()
+        short_timeout['spec']['timeoutSeconds'] = 30
+        self.assertFalse(deploy.revision_matches(short_timeout, mirror()))
 
     def test_revision_requires_disabled_image_mirror_worker(self):
         for value in (None, 'true'):
