@@ -118,6 +118,8 @@ class TokyoRelayDeployTests(unittest.TestCase):
         self.assertIn('0', deploy_cmd)
         self.assertIn('--max-instances', deploy_cmd)
         self.assertIn('--no-cpu-boost', deploy_cmd)
+        timeout_idx = deploy_cmd.index('--timeout')
+        self.assertEqual(deploy_cmd[timeout_idx + 1], '60')
         self.assertIn('--set-secrets', deploy_cmd)
 
         cron_cmd = next(c for c in calls if c[1:4] == ['scheduler', 'jobs', 'create'])

@@ -54,3 +54,4 @@
 
 - [0022 Cloudflare Free 한국 해외 우회 완화를 위한 임시 도쿄 Cloud Run 릴레이 및 웜업 크론 도입](adr/0022-tokyo-cloud-run-edge-relay.md) — 임시 완화 패치, 추후 근본 해결 및 제거 예정
 - [0023 운영 PostgreSQL(Supabase) 서울(`ap-northeast-2`) 리전 이전](adr/0023-seoul-supabase-db-migration.md)
+- [0024 비공개 Cloud Run 백업 `--cpu-boost` 활성화 및 앞단 타임아웃 계층 정합화](adr/0024-backup-cpu-boost-and-timeout-hierarchy.md) — 0001·0008·0022의 백업 CPU boost 및 요청 타임아웃 설정을 부분 개정

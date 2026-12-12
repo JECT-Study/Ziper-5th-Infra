@@ -345,10 +345,10 @@ def revision_matches(resource, release):
                 and all(env.get(k) == v for k, v in desired_env(release['sourceSha']).items())
                 and annotations.get('autoscaling.knative.dev/minScale', '0') == '0'
                 and annotations.get('run.googleapis.com/cpu-throttling') == 'true'
-                and annotations.get('run.googleapis.com/startup-cpu-boost') == 'false'
+                and annotations.get('run.googleapis.com/startup-cpu-boost') == 'true'
                 and annotations.get('run.googleapis.com/execution-environment') == 'gen2'
                 and limits.get('cpu') in ('1', '1000m') and limits.get('memory') in ('1Gi', '1024Mi')
-                and spec['containerConcurrency'] == 20 and spec['timeoutSeconds'] == 30
+                and spec['containerConcurrency'] == 20 and spec['timeoutSeconds'] == 45
                 and probe['httpGet']['path'] == '/readyz' and probe['httpGet']['port'] == 8080
                 and probe['timeoutSeconds'] == 3 and probe['periodSeconds'] == 5
                 and probe['failureThreshold'] == 30)
@@ -468,7 +468,7 @@ def deploy(release, output_path):
         try:
             gcloud('run', 'deploy', SERVICE, '--region', REGION, '--image', release['image'],
                    '--service-account', RUNTIME, '--execution-environment=gen2', '--cpu=1', '--memory=1Gi',
-                   '--min=0', '--max=1', '--cpu-throttling', '--no-cpu-boost', '--concurrency=20', '--timeout=30',
+                   '--min=0', '--max=1', '--cpu-throttling', '--cpu-boost', '--concurrency=20', '--timeout=45',
                    '--revision-suffix=s' + release['sourceSha'],
                    '--startup-probe=httpGet.path=/readyz,httpGet.port=8080,timeoutSeconds=3,periodSeconds=5,failureThreshold=30',
                    '--set-env-vars=' + env,

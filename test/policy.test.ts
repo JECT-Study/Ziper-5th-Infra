@@ -98,4 +98,8 @@ describe("home circuit policy", () => {
     // The reserved minute is lost on restart and never completed.
     expect(observe(reserved.state, 13, true).mode).toEqual({ kind: "HALF_OPEN", successes: 1 });
   });
+
+  it("백업콜드스타트를감안해_요청타임아웃은45초로설정한다", () => {
+    expect(POLICY.requestTimeoutMs).toBe(45_000);
+  });
 });
